@@ -4,6 +4,20 @@ This file contains all the notable changes done to the Ballerina Solace package 
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- [Add the `dmqEligible` field to `solace:Message`, which marks a sent message as eligible for the dead message queue and is set on a received message; where the broker's DMQ settings honour the publisher's flag, a message sent without it is discarded instead of moved to the dead message queue when it is rejected, expires or reaches the maximum redelivery count](https://github.com/ballerina-platform/ballerina-library/issues/9953)
+
+### Fixed
+
+- Fix the conversion of every received message failing with an internal error when the requested message type is a subtype of `solace:Message` that leaves out `properties` or declares it as `never`; only the fields that the type declares are now set on a received message
+
+### Changed
+
+- Fail data binding when the requested message type makes an optional `solace:Message` field, such as `messageId`, required and the received message does not carry it, instead of returning a value without that field; on a non-transacted queue or durable topic endpoint in `CLIENT_ACK` mode, the message is rejected
+
 ## [1.3.0] - 2026-11-27
 
 ### Fixed
