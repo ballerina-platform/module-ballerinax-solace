@@ -35,13 +35,17 @@ import io.ballerina.runtime.api.types.Field;
 import io.ballerina.runtime.api.types.IntersectionType;
 import io.ballerina.runtime.api.types.MapType;
 import io.ballerina.runtime.api.types.RecordType;
+import io.ballerina.runtime.api.types.TableType;
+import io.ballerina.runtime.api.types.TupleType;
 import io.ballerina.runtime.api.types.Type;
 import io.ballerina.runtime.api.types.TypeTags;
+import io.ballerina.runtime.api.types.UnionType;
 import io.ballerina.runtime.api.utils.JsonUtils;
 import io.ballerina.runtime.api.utils.StringUtils;
 import io.ballerina.runtime.api.utils.TypeUtils;
 import io.ballerina.runtime.api.utils.ValueUtils;
 import io.ballerina.runtime.api.utils.XmlUtils;
+import io.ballerina.runtime.api.values.BArray;
 import io.ballerina.runtime.api.values.BError;
 import io.ballerina.runtime.api.values.BMap;
 import io.ballerina.runtime.api.values.BString;
@@ -50,6 +54,10 @@ import io.ballerina.runtime.api.values.BTypedesc;
 import java.math.BigDecimal;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 import static io.ballerina.lib.solace.common.Constants.NATIVE_MESSAGE;
@@ -94,44 +102,43 @@ public class MessageConverter {
      */
     public static BMap<BString, Object> toBallerinaMessage(XMLMessage xmlMessage, BTypedesc expectedType)
             throws Exception {
-        // Create the Message record
         RecordType messageType = resolveRecordType(expectedType);
-        BMap<BString, Object> message = ValueCreator.createRecordValue(messageType);
         Map<String, Field> fields = messageType.getFields();
+        Map<String, Object> values = new LinkedHashMap<>();
 
         // Set delivery mode
-        putIfDeclared(message, fields, DELIVERY_MODE_KEY,
+        putIfDeclared(values, fields, DELIVERY_MODE_KEY,
                 StringUtils.fromString(xmlMessage.getDeliveryMode().toString()));
 
         // Set priority if present (getPriority returns -1 if not set)
         int priority = xmlMessage.getPriority();
         if (priority >= 0) {
-            putIfDeclared(message, fields, PRIORITY_KEY, (long) priority);
+            putIfDeclared(values, fields, PRIORITY_KEY, (long) priority);
         }
 
         // Set time to live (milliseconds converted to decimal seconds)
         long ttl = xmlMessage.getTimeToLive();
         if (ttl > 0) {
-            putIfDeclared(message, fields, TIME_TO_LIVE_KEY,
+            putIfDeclared(values, fields, TIME_TO_LIVE_KEY,
                     ValueCreator.createDecimalValue(BigDecimal.valueOf(ttl, 3)));
         }
 
         // Set application message ID if present
         String appMsgId = xmlMessage.getApplicationMessageId();
         if (appMsgId != null) {
-            putIfDeclared(message, fields, MESSAGE_ID_KEY, StringUtils.fromString(appMsgId));
+            putIfDeclared(values, fields, MESSAGE_ID_KEY, StringUtils.fromString(appMsgId));
         }
 
         // Set application message type if present
         String appMsgType = xmlMessage.getApplicationMessageType();
         if (appMsgType != null) {
-            putIfDeclared(message, fields, MESSAGE_TYPE_KEY, StringUtils.fromString(appMsgType));
+            putIfDeclared(values, fields, MESSAGE_TYPE_KEY, StringUtils.fromString(appMsgType));
         }
 
         // Set correlation ID if present
         String correlationId = xmlMessage.getCorrelationId();
         if (correlationId != null) {
-            putIfDeclared(message, fields, CORRELATION_ID_KEY, StringUtils.fromString(correlationId));
+            putIfDeclared(values, fields, CORRELATION_ID_KEY, StringUtils.fromString(correlationId));
         }
 
         // Set reply-to destination if present
@@ -139,42 +146,42 @@ public class MessageConverter {
         if (replyTo != null) {
             BMap<BString, Object> replyToMap = DestinationConverter.fromJCSMPDestination(replyTo);
             if (replyToMap != null) {
-                putIfDeclared(message, fields, REPLY_TO_KEY, replyToMap);
+                putIfDeclared(values, fields, REPLY_TO_KEY, replyToMap);
             }
         }
 
         // Set sender ID if present
         String senderId = xmlMessage.getSenderId();
         if (senderId != null) {
-            putIfDeclared(message, fields, SENDER_ID_KEY, StringUtils.fromString(senderId));
+            putIfDeclared(values, fields, SENDER_ID_KEY, StringUtils.fromString(senderId));
         }
 
         // Set sender timestamp if present
         Long senderTimestamp = xmlMessage.getSenderTimestamp();
         if (senderTimestamp != null) {
-            putIfDeclared(message, fields, SENDER_TIMESTAMP_KEY, senderTimestamp);
+            putIfDeclared(values, fields, SENDER_TIMESTAMP_KEY, senderTimestamp);
         }
 
         // Set receive timestamp if present (0 means not set)
         long receiveTimestamp = xmlMessage.getReceiveTimestamp();
         if (receiveTimestamp > 0) {
-            putIfDeclared(message, fields, RECEIVE_TIMESTAMP_KEY, receiveTimestamp);
+            putIfDeclared(values, fields, RECEIVE_TIMESTAMP_KEY, receiveTimestamp);
         }
 
         // Set sequence number if present
         Long sequenceNumber = xmlMessage.getSequenceNumber();
         if (sequenceNumber != null) {
-            putIfDeclared(message, fields, SEQUENCE_NUMBER_KEY, sequenceNumber);
+            putIfDeclared(values, fields, SEQUENCE_NUMBER_KEY, sequenceNumber);
         }
 
         // Set redelivered flag
-        putIfDeclared(message, fields, REDELIVERED_KEY, xmlMessage.getRedelivered());
-        putIfDeclared(message, fields, DMQ_ELIGIBLE_KEY, xmlMessage.isDMQEligible());
+        putIfDeclared(values, fields, REDELIVERED_KEY, xmlMessage.getRedelivered());
+        putIfDeclared(values, fields, DMQ_ELIGIBLE_KEY, xmlMessage.isDMQEligible());
 
         try {
             int deliveryCount = xmlMessage.getDeliveryCount();
             if (deliveryCount > 0) {
-                putIfDeclared(message, fields, DELIVERY_COUNT_KEY, (long) deliveryCount);
+                putIfDeclared(values, fields, DELIVERY_COUNT_KEY, (long) deliveryCount);
             }
         } catch (UnsupportedOperationException ignored) {
         }
@@ -182,7 +189,7 @@ public class MessageConverter {
         // Set expiration if present (set by broker only when calculateMessageExpiration is enabled; 0 means not set)
         long expiration = xmlMessage.getExpiration();
         if (expiration > 0) {
-            putIfDeclared(message, fields, EXPIRATION_KEY, expiration);
+            putIfDeclared(values, fields, EXPIRATION_KEY, expiration);
         }
 
         // Set destination this message was published to, if present
@@ -190,40 +197,44 @@ public class MessageConverter {
         if (destination != null) {
             BMap<BString, Object> destinationMap = DestinationConverter.fromJCSMPDestination(destination);
             if (destinationMap != null) {
-                putIfDeclared(message, fields, DESTINATION_KEY, destinationMap);
+                putIfDeclared(values, fields, DESTINATION_KEY, destinationMap);
             }
         }
 
         // Set properties, including any trace-context the broker attached natively.
         if (isDeclared(fields, PROPERTIES_KEY)) {
+            Field propertiesField = fields.get(PROPERTIES_KEY.getValue());
             SDTMap sdtProperties = xmlMessage.getProperties();
-            MapType propertiesType = (MapType) TypeUtils.getReferredType(
-                    fields.get(PROPERTIES_KEY.getValue()).getFieldType());
             BMap<BString, Object> properties = sdtProperties != null
-                    ? PropertyConverter.sdtMapToBallerina(sdtProperties, propertiesType)
-                    : ValueCreator.createMapValue(propertiesType);
+                    ? PropertyConverter.sdtMapToBallerina(sdtProperties, null) : ValueCreator.createMapValue();
             SolaceTracingUtil.surfaceNativeTraceContext(xmlMessage, properties);
             surfaceHttpContentHeaders(xmlMessage, properties);
-            // No properties on the wire means an empty map, so a type that requires `properties` still binds.
-            if (!properties.isEmpty() || !SymbolFlags.isFlagOn(
-                    fields.get(PROPERTIES_KEY.getValue()).getFlags(), SymbolFlags.OPTIONAL)) {
-                message.put(PROPERTIES_KEY, properties);
-            }
+            putProperties(values, fields, propertiesField, properties);
         }
 
         // Set user data if present
         if (xmlMessage.hasUserData()) {
             byte[] userData = xmlMessage.getUserData();
             if (userData != null && userData.length > 0) {
-                putIfDeclared(message, fields, USER_DATA_KEY, ValueCreator.createArrayValue(userData));
+                putIfDeclared(values, fields, USER_DATA_KEY, ValueCreator.createArrayValue(userData));
             }
         }
 
         // Data-bind and set the payload
         Type payloadType = TypeUtils.getReferredType(fields.get(PAYLOAD_KEY.getValue()).getFieldType());
         Object payload = getPayloadWithIntendedType(xmlMessage, payloadType);
-        message.put(PAYLOAD_KEY, payload);
-        requireFields(message, fields);
+        values.put(PAYLOAD_KEY.getValue(), payload);
+        requireFields(fields, values);
+
+        // Creates the record without running its default-value functions, which are Ballerina code that must not run
+        // on the JCSMP delivery thread or inside a receive that may have been cancelled.
+        BMap<BString, Object> mutableMessage = ValueCreator.createRecordValue(messageType);
+        values.forEach((key, value) -> mutableMessage.put(StringUtils.fromString(key), value));
+        // A type such as `readonly & MyMessage` requires a read-only value; every field is set, so no default runs.
+        Type describingType = expectedType.getDescribingType();
+        @SuppressWarnings("unchecked")
+        BMap<BString, Object> message = TypeUtils.getReferredType(describingType).getTag() == TypeTags.INTERSECTION_TAG
+                ? (BMap<BString, Object>) ValueUtils.convert(mutableMessage, describingType) : mutableMessage;
 
         // Store native message for acknowledgement operations
         message.addNativeData(NATIVE_MESSAGE, xmlMessage);
@@ -232,22 +243,162 @@ public class MessageConverter {
     }
 
     // A closed subtype of `Message` may leave out any of its optional fields, and its value cannot hold them.
-    private static void putIfDeclared(BMap<BString, Object> message, Map<String, Field> fields, BString key,
+    private static void putIfDeclared(Map<String, Object> values, Map<String, Field> fields, BString key,
                                       Object value) {
-        if (isDeclared(fields, key)) {
-            message.put(key, value);
+        if (!isDeclared(fields, key)) {
+            return;
+        }
+        Type fieldType = fields.get(key.getValue()).getFieldType();
+        if (fit(value, fieldType, true) == Fit.NEEDS_FILLING) {
+            throw new BallerinaSolaceDatabindingException(String.format("Data binding failed: The message's '%s' " +
+                    "lacks a field with a default value or an element of a fixed-length array that the requested " +
+                    "message type declares, which is not filled in", key.getValue()));
+        }
+        // A subtype may also narrow the field's type, for example to `PERSISTENT deliveryMode`.
+        try {
+            values.put(key.getValue(), ValueUtils.convert(value, fieldType));
+        } catch (BError e) {
+            throw new BallerinaSolaceDatabindingException(String.format("Data binding failed: The message's '%s' " +
+                    "does not belong to the type that the requested message type declares for it", key.getValue()));
         }
     }
 
-    // A subtype may make an optional `Message` field required, which the received message need not carry.
-    private static void requireFields(BMap<BString, Object> message, Map<String, Field> fields) {
+    // A subtype may make an optional `Message` field required, or give it a default value, which is not applied.
+    private static void requireFields(Map<String, Field> fields, Map<String, Object> values) {
         for (Field field : fields.values()) {
-            if (SymbolFlags.isFlagOn(field.getFlags(), SymbolFlags.REQUIRED)
-                    && !message.containsKey(StringUtils.fromString(field.getFieldName()))) {
+            if (!SymbolFlags.isFlagOn(field.getFlags(), SymbolFlags.OPTIONAL)
+                    && !values.containsKey(field.getFieldName())) {
                 throw new BallerinaSolaceDatabindingException(String.format("Data binding failed: The message has " +
-                        "no '%s', which the requested message type requires", field.getFieldName()));
+                        "no '%s', which the requested message type does not declare as optional",
+                        field.getFieldName()));
             }
         }
+    }
+
+    private enum Fit { FITS, NEEDS_FILLING, NO_FIT }
+
+    // ValueUtils.convert fills in what a value lacks: a missing field that has a default value, by running Ballerina
+    // code, and the missing elements of a fixed-length array, with zeros. A received value must not need either.
+    private static Fit fit(Object value, Type type, boolean defaultsNeedFilling) {
+        Type impliedType = TypeUtils.getImpliedType(type);
+        switch (impliedType.getTag()) {
+            case TypeTags.UNION_TAG -> {
+                // The conversion may pick a member that needs filling even when the value fits another as it is.
+                Fit result = Fit.NO_FIT;
+                for (Type member : ((UnionType) impliedType).getMemberTypes()) {
+                    Fit memberFit = fit(value, member, defaultsNeedFilling);
+                    if (memberFit == Fit.NEEDS_FILLING) {
+                        return Fit.NEEDS_FILLING;
+                    }
+                    if (memberFit == Fit.FITS) {
+                        result = Fit.FITS;
+                    }
+                }
+                return result;
+            }
+            case TypeTags.RECORD_TYPE_TAG -> {
+                return value instanceof BMap<?, ?> map
+                        ? recordFit(map, (RecordType) impliedType, defaultsNeedFilling) : Fit.NO_FIT;
+            }
+            case TypeTags.MAP_TAG -> {
+                if (!(value instanceof BMap<?, ?> map)) {
+                    return Fit.NO_FIT;
+                }
+                Type constraint = ((MapType) impliedType).getConstrainedType();
+                Fit result = Fit.FITS;
+                for (Object member : map.values()) {
+                    result = combine(result, fit(member, constraint, defaultsNeedFilling));
+                }
+                return result;
+            }
+            case TypeTags.ARRAY_TAG -> {
+                if (!(value instanceof BArray array)) {
+                    return Fit.NO_FIT;
+                }
+                ArrayType arrayType = (ArrayType) impliedType;
+                Fit result = Fit.FITS;
+                if (arrayType.getState() == ArrayType.ArrayState.CLOSED) {
+                    if (array.size() > arrayType.getSize()) {
+                        return Fit.NO_FIT;
+                    }
+                    if (array.size() < arrayType.getSize()) {
+                        result = Fit.NEEDS_FILLING;
+                    }
+                }
+                return combine(result, elementsFit(array, 0, arrayType.getElementType(), defaultsNeedFilling));
+            }
+            case TypeTags.TUPLE_TAG -> {
+                if (!(value instanceof BArray array)) {
+                    return Fit.NO_FIT;
+                }
+                TupleType tupleType = (TupleType) impliedType;
+                List<Type> memberTypes = tupleType.getTupleTypes();
+                if (array.size() > memberTypes.size() && tupleType.getRestType() == null) {
+                    return Fit.NO_FIT;
+                }
+                Fit result = array.size() < memberTypes.size() ? Fit.NEEDS_FILLING : Fit.FITS;
+                for (int i = 0; i < Math.min(array.size(), memberTypes.size()); i++) {
+                    result = combine(result, fit(array.get(i), memberTypes.get(i), defaultsNeedFilling));
+                }
+                return tupleType.getRestType() == null ? result
+                        : combine(result, elementsFit(array, memberTypes.size(), tupleType.getRestType(),
+                                defaultsNeedFilling));
+            }
+            case TypeTags.TABLE_TAG -> {
+                return value instanceof BArray array
+                        ? elementsFit(array, 0, ((TableType) impliedType).getConstrainedType(), defaultsNeedFilling)
+                        : Fit.NO_FIT;
+            }
+            default -> {
+                // A simple type cannot hold a container, so a union does not pick it for one.
+                return value instanceof BMap<?, ?> || value instanceof BArray ? Fit.NO_FIT : Fit.FITS;
+            }
+        }
+    }
+
+    private static Fit elementsFit(BArray array, int from, Type elementType, boolean defaultsNeedFilling) {
+        // Only a structured element can need filling, so the elements of an array such as `byte[]` are not visited.
+        int elementTag = TypeUtils.getImpliedType(elementType).getTag();
+        if (TypeTags.isIntegerTypeTag(elementTag) || TypeTags.isStringTypeTag(elementTag)
+                || elementTag == TypeTags.BYTE_TAG || elementTag == TypeTags.FLOAT_TAG
+                || elementTag == TypeTags.DECIMAL_TAG || elementTag == TypeTags.BOOLEAN_TAG) {
+            return Fit.FITS;
+        }
+        Fit result = Fit.FITS;
+        for (int i = from; i < array.size(); i++) {
+            result = combine(result, fit(array.get(i), elementType, defaultsNeedFilling));
+        }
+        return result;
+    }
+
+    private static Fit recordFit(BMap<?, ?> map, RecordType recordType, boolean defaultsNeedFilling) {
+        Map<String, Field> fields = recordType.getFields();
+        Fit result = Fit.FITS;
+        for (Field field : fields.values()) {
+            BString name = StringUtils.fromString(field.getFieldName());
+            if (map.containsKey(name)) {
+                result = combine(result, fit(map.get(name), field.getFieldType(), defaultsNeedFilling));
+            } else if (SymbolFlags.isFlagOn(field.getFlags(), SymbolFlags.REQUIRED)) {
+                return Fit.NO_FIT;
+            } else if (defaultsNeedFilling && !SymbolFlags.isFlagOn(field.getFlags(), SymbolFlags.OPTIONAL)) {
+                result = combine(result, Fit.NEEDS_FILLING);
+            }
+        }
+        Type restType = recordType.getRestFieldType();
+        for (Map.Entry<?, ?> entry : map.entrySet()) {
+            if (fields.containsKey(entry.getKey().toString())) {
+                continue;
+            }
+            if (restType == null || TypeUtils.getImpliedType(restType).getTag() == TypeTags.NEVER_TAG) {
+                return Fit.NO_FIT;
+            }
+            result = combine(result, fit(entry.getValue(), restType, defaultsNeedFilling));
+        }
+        return result;
+    }
+
+    private static Fit combine(Fit first, Fit second) {
+        return first.compareTo(second) >= 0 ? first : second;
     }
 
     // A subtype that includes `*Message` excludes an optional field by redeclaring it as `never`.
@@ -256,12 +407,36 @@ public class MessageConverter {
         return field != null && TypeUtils.getReferredType(field.getFieldType()).getTag() != TypeTags.NEVER_TAG;
     }
 
-    /**
-     * Extracts the native XMLMessage from a Ballerina Message record.
-     *
-     * @param message the Ballerina Message record
-     * @return the native XMLMessage, or null if not found
-     */
+    // The trace-context and HTTP content properties come from the message's headers, and this connector's producer
+    // also sets the trace-context as properties, so they are left out when the requested `properties` type, such as
+    // `map<int>`, cannot hold them.
+    private static void putProperties(Map<String, Object> values, Map<String, Field> fields, Field propertiesField,
+                                      BMap<BString, Object> properties) {
+        try {
+            putPropertiesIfRequired(values, fields, propertiesField, properties);
+        } catch (BallerinaSolaceDatabindingException e) {
+            Collection<String> headerKeys = new ArrayList<>(SolaceTracingUtil.propagationFields());
+            headerKeys.add(HTTP_CONTENT_TYPE_PROP);
+            headerKeys.add(HTTP_CONTENT_ENCODING_PROP);
+            boolean removed = false;
+            for (String key : headerKeys) {
+                removed |= properties.remove(StringUtils.fromString(key)) != null;
+            }
+            if (!removed) {
+                throw e;
+            }
+            putPropertiesIfRequired(values, fields, propertiesField, properties);
+        }
+    }
+
+    // No properties on the wire means an empty map, so a type that requires `properties` still binds.
+    private static void putPropertiesIfRequired(Map<String, Object> values, Map<String, Field> fields,
+                                                Field propertiesField, BMap<BString, Object> properties) {
+        if (!properties.isEmpty() || !SymbolFlags.isFlagOn(propertiesField.getFlags(), SymbolFlags.OPTIONAL)) {
+            putIfDeclared(values, fields, PROPERTIES_KEY, properties);
+        }
+    }
+
     /**
      * Surfaces the SMF HTTP Content Type and Content Encoding fields as message properties.
      *
@@ -287,6 +462,12 @@ public class MessageConverter {
         properties.put(propertyKey, StringUtils.fromString(value));
     }
 
+    /**
+     * Extracts the native XMLMessage from a Ballerina Message record.
+     *
+     * @param message the Ballerina Message record
+     * @return the native XMLMessage, or null if not found
+     */
     public static XMLMessage extractNativeMessage(BMap<BString, Object> message) {
         Object nativeMsg = message.getNativeData(NATIVE_MESSAGE);
         if (nativeMsg instanceof XMLMessage) {
@@ -296,32 +477,38 @@ public class MessageConverter {
     }
 
     private static Object getPayloadWithIntendedType(XMLMessage xmlMessage, Type payloadType) throws Exception {
-        int typeTag = payloadType.getTag();
         try {
-            if (xmlMessage instanceof TextMessage textMessage) {
-                return getPayloadFromTextMessage(textMessage, payloadType, typeTag);
-            }
-            if (xmlMessage instanceof MapMessage mapMessage) {
-                return getPayloadFromMapMessage(mapMessage, payloadType, typeTag);
-            }
-            if (xmlMessage instanceof BytesMessage bytesMessage) {
-                byte[] data = bytesMessage.getData();
-                return getPayloadFromBytesMessage(data != null ? data : new byte[0], payloadType, typeTag);
-            }
-            // Other JCSMP message subtypes (e.g. a raw content message) carry no better native structure
-            // than a byte attachment - treat identically to BytesMessage.
-            ByteBuffer buf = xmlMessage.getAttachmentByteBuffer();
-            byte[] content;
-            if (buf != null) {
-                content = new byte[buf.remaining()];
-                buf.get(content);
-            } else {
-                content = new byte[0];
-            }
-            return getPayloadFromBytesMessage(content, payloadType, typeTag);
+            Object payload = readPayload(xmlMessage, payloadType, TypeUtils.getImpliedType(payloadType).getTag());
+            // A type such as `readonly & map<Value>` requires a read-only value.
+            return payloadType.getTag() == TypeTags.INTERSECTION_TAG ? ValueUtils.convert(payload, payloadType)
+                    : payload;
         } catch (BError bError) {
             throw new BallerinaSolaceDatabindingException("Data binding failed: " + bError.getDetails());
         }
+    }
+
+    private static Object readPayload(XMLMessage xmlMessage, Type payloadType, int typeTag) throws Exception {
+        if (xmlMessage instanceof TextMessage textMessage) {
+            return getPayloadFromTextMessage(textMessage, payloadType, typeTag);
+        }
+        if (xmlMessage instanceof MapMessage mapMessage) {
+            return getPayloadFromMapMessage(mapMessage, payloadType, typeTag);
+        }
+        if (xmlMessage instanceof BytesMessage bytesMessage) {
+            byte[] data = bytesMessage.getData();
+            return getPayloadFromBytesMessage(data != null ? data : new byte[0], payloadType, typeTag);
+        }
+        // Other JCSMP message subtypes (e.g. a raw content message) carry no better native structure
+        // than a byte attachment - treat identically to BytesMessage.
+        ByteBuffer buf = xmlMessage.getAttachmentByteBuffer();
+        byte[] content;
+        if (buf != null) {
+            content = new byte[buf.remaining()];
+            buf.get(content);
+        } else {
+            content = new byte[0];
+        }
+        return getPayloadFromBytesMessage(content, payloadType, typeTag);
     }
 
     private static Object getPayloadFromTextMessage(TextMessage message, Type payloadType, int typeTag)
@@ -362,18 +549,13 @@ public class MessageConverter {
     private static Object getPayloadFromMapMessage(MapMessage message, Type payloadType, int typeTag)
             throws Exception {
         SDTMap sdtMap = message.getMap();
-        if (typeTag == TypeTags.MAP_TAG) {
-            MapType targetMapType = (MapType) payloadType;
-            return sdtMap != null ? PropertyConverter.sdtMapToBallerina(sdtMap, targetMapType)
-                    : ValueCreator.createMapValue(targetMapType);
-        }
+        BMap<BString, Object> map = sdtMap != null ? PropertyConverter.sdtMapToBallerina(sdtMap, null)
+                : ValueCreator.createMapValue();
         if (typeTag == TypeTags.ANYDATA_TAG) {
-            return sdtMap != null ? PropertyConverter.sdtMapToBallerina(sdtMap, null) : ValueCreator.createMapValue();
+            return map;
         }
-        if (typeTag == TypeTags.RECORD_TYPE_TAG) {
-            BMap<BString, Object> map = sdtMap != null ? PropertyConverter.sdtMapToBallerina(sdtMap, null)
-                    : ValueCreator.createMapValue();
-            return ValueUtils.convert(map, payloadType);
+        if (typeTag == TypeTags.MAP_TAG || typeTag == TypeTags.RECORD_TYPE_TAG) {
+            return convertPayload(map, payloadType);
         }
         throw new BallerinaSolaceDatabindingException(
                 String.format("Data binding failed: Cannot bind MapMessage to type '%s'. " +
@@ -394,14 +576,28 @@ public class MessageConverter {
         if (typeTag == TypeTags.ANYDATA_TAG) {
             return ValueCreator.createArrayValue(bytes);
         }
-        if (typeTag == TypeTags.ARRAY_TAG) {
-            Type elementType = TypeUtils.getReferredType(((ArrayType) payloadType).getElementType());
-            if (elementType.getTag() == TypeTags.BYTE_TAG) {
-                return ValueCreator.createArrayValue(bytes);
+        Type impliedType = TypeUtils.getImpliedType(payloadType);
+        if (impliedType.getTag() == TypeTags.ARRAY_TAG && TypeUtils.getImpliedType(
+                ((ArrayType) impliedType).getElementType()).getTag() == TypeTags.BYTE_TAG) {
+            ArrayType arrayType = (ArrayType) impliedType;
+            if (arrayType.getState() == ArrayType.ArrayState.CLOSED && arrayType.getSize() != bytes.length) {
+                throw new BallerinaSolaceDatabindingException(String.format("Data binding failed: Cannot bind " +
+                        "a payload of %d bytes to type '%s'", bytes.length, payloadType));
             }
+            BArray array = ValueCreator.createArrayValue(bytes);
+            return arrayType.getState() == ArrayType.ArrayState.OPEN ? array : ValueUtils.convert(array, arrayType);
         }
         String jsonString = new String(bytes, StandardCharsets.UTF_8);
-        return ValueUtils.convert(JsonUtils.parse(jsonString), payloadType);
+        return convertPayload(JsonUtils.parse(jsonString), payloadType);
+    }
+
+    // Defaults of a payload record are still applied (see issue 9958), so only a short fixed-length array is rejected.
+    private static Object convertPayload(Object value, Type payloadType) {
+        if (fit(value, payloadType, false) == Fit.NEEDS_FILLING) {
+            throw new BallerinaSolaceDatabindingException("Data binding failed: The payload has fewer elements " +
+                    "than a fixed-length array that the requested type declares for it");
+        }
+        return ValueUtils.convert(value, payloadType);
     }
 
     /**
@@ -411,8 +607,11 @@ public class MessageConverter {
     private static RecordType resolveRecordType(BTypedesc bTypedesc) {
         Type referredType = TypeUtils.getReferredType(bTypedesc.getDescribingType());
         if (referredType.getTag() == TypeTags.INTERSECTION_TAG) {
-            Type constituent = ((IntersectionType) referredType).getConstituentTypes().get(0);
-            return (RecordType) TypeUtils.getReferredType(constituent);
+            for (Type constituent : ((IntersectionType) referredType).getConstituentTypes()) {
+                if (TypeUtils.getReferredType(constituent).getTag() == TypeTags.RECORD_TYPE_TAG) {
+                    return (RecordType) TypeUtils.getReferredType(constituent);
+                }
+            }
         }
         return (RecordType) referredType;
     }
