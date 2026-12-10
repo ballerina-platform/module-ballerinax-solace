@@ -56,6 +56,7 @@ public class SolaceTracingUtil {
     // W3C trace-context field names, matching what the OpenTelemetry propagator declares.
     private static final String TRACEPARENT = "traceparent";
     private static final String TRACESTATE = "tracestate";
+    private static final String BAGGAGE = "baggage";
     private static final String W3C_VERSION = "00";
     private static final String SAMPLED_FLAGS = "01";
     private static final String NOT_SAMPLED_FLAGS = "00";
@@ -69,9 +70,10 @@ public class SolaceTracingUtil {
             return;
         }
         ObserverContext ctx = ObserveUtils.getObserverContextOfCurrentFrame(env);
+        // An unobserved call has nothing to tag. A context created here would have no span, and left on the strand
+        // it would become the parent of the next observed call, which then fails to start its span.
         if (ctx == null) {
-            ctx = new ObserverContext();
-            ObserveUtils.setObserverContextToCurrentFrame(env, ctx);
+            return;
         }
         ctx.addTag(TAG_KEY_URL, getUrl(object));
         ctx.addTag(TAG_KEY_DESTINATION, destination);
@@ -82,9 +84,9 @@ public class SolaceTracingUtil {
             return;
         }
         ObserverContext ctx = ObserveUtils.getObserverContextOfCurrentFrame(env);
+        // See above: never create a context without a span
         if (ctx == null) {
-            ctx = new ObserverContext();
-            ObserveUtils.setObserverContextToCurrentFrame(env, ctx);
+            return;
         }
         ctx.addTag(TAG_KEY_URL, getUrl(object));
         ctx.addTag(TAG_KEY_DESTINATION, getDestination(object));
@@ -182,6 +184,11 @@ public class SolaceTracingUtil {
         }
         if (traceState != null && !traceState.isEmpty() && !properties.containsKey(TRACESTATE)) {
             properties.putString(TRACESTATE, traceState);
+        }
+        // W3C baggage has no native field on the message, so it travels in the user properties only
+        String baggage = carrier.get(BAGGAGE);
+        if (baggage != null && !baggage.isEmpty() && !properties.containsKey(BAGGAGE)) {
+            properties.putString(BAGGAGE, baggage);
         }
         xmlMessage.setProperties(properties);
     }

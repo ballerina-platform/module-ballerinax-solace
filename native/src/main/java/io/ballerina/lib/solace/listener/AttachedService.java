@@ -149,6 +149,11 @@ final class AttachedService {
         }
     }
 
+    /**
+     * Closes the receiver once. The call that closes it records the close for the service's metrics, after the close
+     * returns: until then an ack can still reach the broker. A concurrent call that finds the receiver already being
+     * released records nothing.
+     */
     private void releaseReceiver() throws JCSMPException {
         synchronized (this) {
             if (released) {
@@ -156,17 +161,23 @@ final class AttachedService {
             }
             released = true;
         }
-        if (flow != null) {
-            flow.close();
-        }
-        if (consumer != null) {
-            try {
-                // A closed session's subscriptions are already gone on the broker.
-                if (directTopic != null && session != null && !session.isClosed()) {
-                    removeDirectSubscription();
+        try {
+            if (flow != null) {
+                flow.close();
+            }
+            if (consumer != null) {
+                try {
+                    // A closed session's subscriptions are already gone on the broker.
+                    if (directTopic != null && session != null && !session.isClosed()) {
+                        removeDirectSubscription();
+                    }
+                } finally {
+                    consumer.close();
                 }
-            } finally {
-                consumer.close();
+            }
+        } finally {
+            if (messageListener != null) {
+                messageListener.receiverClosed();
             }
         }
     }
