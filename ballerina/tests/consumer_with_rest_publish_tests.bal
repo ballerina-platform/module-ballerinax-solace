@@ -15,6 +15,7 @@
 // under the License.
 
 import ballerina/http;
+import ballerina/lang.runtime;
 import ballerina/test;
 
 final http:Client solaceRest = check new (BROKER_REST_EP_URL);
@@ -133,6 +134,81 @@ isolated function testReceiveTimeoutWhenNothingPublished() returns error? {
     Message? msg = check consumer->receive(SHORT_RECEIVE_TIMEOUT);
     test:assertTrue(msg is (), "Should return null when no message is published");
     check consumer->close();
+}
+
+// The REST gateway writes text as standard UTF-8, where U+0000 is a raw NUL byte. JCSMP writes and reads it as
+// modified UTF-8 (`C0 80`), so its `getText()` returns null for such a message.
+const string TEXT_WITH_NUL = "{\"id\":\"X\",\"note\":\"a\u{0}b\"}";
+
+final BindingRecorder textDecodingListenerRecorder = new;
+
+Service textDecodingListenerService = @ServiceConfig {
+    queueName: "textDecodingQueue",
+    ackMode: AUTO_ACK
+} service object {
+    remote function onMessage(record {|*Message; string payload;|} message) returns error? {
+        textDecodingListenerRecorder.addPayload(message.payload);
+    }
+};
+
+// One test covers text decoding for the Listener and the MessageConsumer on one queue, since the test broker allows
+// only 100 endpoints and a message left by one test would reach the next.
+@test:Config {
+    groups: ["consumer", "listener", "REST", "negative"]
+}
+function testReceiveTextPayloadDecoding() returns error? {
+    byte[] invalidUtf8 = [0xFF, 0x00, 0x78];
+    http:Response _ = check solaceRest->/QUEUE/textDecodingQueue.post(invalidUtf8, mediaType = "text/plain");
+    MessageConsumer clientAckConsumer = check new (BROKER_URL, {
+        messageVpn: MESSAGE_VPN,
+        auth: {username: BROKER_USERNAME, password: BROKER_PASSWORD},
+        subscriptionConfig: {queueName: "textDecodingQueue", ackMode: CLIENT_ACK}
+    });
+    Message|Error? invalid = clientAckConsumer->receive(DEFAULT_RECEIVE_TIMEOUT);
+    check clientAckConsumer->close();
+    test:assertTrue(invalid is Error, "Text that is not valid UTF-8 should fail data binding");
+    if invalid is Error {
+        test:assertEquals(invalid.message(), "Data binding failed: Cannot decode the text of the TextMessage: " +
+                "the text is not valid UTF-8");
+    }
+    test:assertTrue(queueIsEmpty("textDecodingQueue") is true,
+            "CLIENT_ACK consumer should reject a message whose text cannot be decoded");
+
+    Listener solaceListener = check new (BROKER_URL, {...connectionConfig()});
+    check solaceListener.attach(textDecodingListenerService);
+    check solaceListener.'start();
+    http:Response|error published = solaceRest->/QUEUE/textDecodingQueue.post(TEXT_WITH_NUL,
+        mediaType = "text/plain; charset=utf-8");
+    if published is http:Response {
+        waitForBindingPayload(textDecodingListenerRecorder);
+        // Give the auto-acknowledgement a moment to reach the broker.
+        runtime:sleep(2);
+    }
+    check solaceListener.gracefulStop();
+    http:Response _ = check published;
+    test:assertEquals(textDecodingListenerRecorder.payloadCount(), 1,
+            "The listener should receive exactly one message");
+    test:assertEquals(textDecodingListenerRecorder.lastPayload(), TEXT_WITH_NUL,
+            "Text with a NUL byte should reach the listener intact");
+    test:assertTrue(check queueIsEmpty("textDecodingQueue"), "The listener should acknowledge its message");
+
+    foreach int _ in 0 ..< 2 {
+        http:Response _ = check solaceRest->/QUEUE/textDecodingQueue.post(TEXT_WITH_NUL,
+            mediaType = "text/plain; charset=utf-8");
+    }
+    MessageConsumer consumer = check createQueueConsumer("textDecodingQueue");
+    Message|Error? asAnydata = consumer->receive(DEFAULT_RECEIVE_TIMEOUT);
+    StringPayloadMessage|Error? asString = consumer->receive(DEFAULT_RECEIVE_TIMEOUT);
+    runtime:sleep(2);
+    check consumer->close();
+    Message? anydataMessage = check asAnydata;
+    StringPayloadMessage? stringMessage = check asString;
+    if anydataMessage is () || stringMessage is () {
+        test:assertFail("The consumer should receive both messages");
+    }
+    test:assertEquals(anydataMessage.payload, TEXT_WITH_NUL, "Text with a NUL byte should bind to anydata intact");
+    test:assertEquals(stringMessage.payload, TEXT_WITH_NUL, "Text with a NUL byte should bind to string intact");
+    test:assertTrue(check queueIsEmpty("textDecodingQueue"), "Every message should be acknowledged");
 }
 
 isolated function createQueueConsumer(string queueName) returns MessageConsumer|error {
